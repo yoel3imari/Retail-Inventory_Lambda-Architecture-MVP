@@ -93,15 +93,15 @@ def main():
             .option("path", "s3a://retail-lake/") \
             .option("checkpointLocation", "/tmp/checkpoint/retail-lake") \
             .outputMode("append") \
-            .trigger(processingTime="30 seconds") \
+            .trigger(availableNow=True) \
             .start()
         
-        print("Batch processor is running...")
-        print("Writing partitioned data to s3a://retail-lake/ every 30 seconds")
+        print("Batch processor started with availableNow=True...")
+        print("Writing partitioned data to s3a://retail-lake/")
         print("Partitioning by: year, month, day")
         print("Enrichments: revenue, time dimensions, is_weekend flag")
         
-        # Wait for termination
+        # Wait for completion
         query.awaitTermination()
         
     except Exception as e:
