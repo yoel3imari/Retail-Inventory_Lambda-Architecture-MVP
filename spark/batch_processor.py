@@ -20,16 +20,16 @@ def create_spark_session():
         .config("spark.jars.packages", 
                 "org.apache.spark:spark-sql-kafka-0-10_2.12:3.4.1,"
                 "org.apache.hadoop:hadoop-aws:3.3.4,"
-                "com.amazonaws:aws-java-sdk-bundle:1.12.262") \
+                "com.amazonaws:aws-java-sdk-bundle:1.12.262,"
+                "com.clickhouse:clickhouse-jdbc:0.4.6") \
         .config("spark.hadoop.fs.s3a.endpoint", "http://minio:9000") \
         .config("spark.hadoop.fs.s3a.access.key", "minioadmin") \
         .config("spark.hadoop.fs.s3a.secret.key", "minioadmin") \
         .config("spark.hadoop.fs.s3a.path.style.access", "true") \
         .config("spark.hadoop.fs.s3a.impl", "org.apache.hadoop.fs.s3a.S3AFileSystem") \
         .config("spark.hadoop.fs.s3a.connection.ssl.enabled", "false") \
-        .config("spark.sql.streaming.checkpointLocation", "/tmp/checkpoint") \
         .getOrCreate()
-    
+        
     spark.sparkContext.setLogLevel("WARN")
     return spark
 
@@ -41,26 +41,29 @@ def main():
     spark = create_spark_session()
     
     try:
-        # Read from Kafka
-        print("Reading from Kafka topic: retail_events")
-        kafka_df = spark.readStream \
-            .format("kafka") \
-            .option("kafka.bootstrap.servers", "kafka:29092") \
-            .option("subscribe", "retail_events") \
-            .option("startingOffsets", "earliest") \
+        # Read from ClickHouse
+        print("Reading from ClickHouse table: retail.retail_events_realtime")
+        # Note: Using read (batch) instead of readStream since we are reading from a table
+        kafka_df = spark.read \
+            .format("jdbc") \
+            .option("url", "jdbc:clickhouse://clickhouse:8123/retail") \
+            .option("dbtable", "retail_events_realtime") \
+            .option("user", "default") \
+            .option("password", "password123") \
+            .option("driver", "com.clickhouse.jdbc.ClickHouseDriver") \
             .load()
+
+        # Debug: Write raw data to console
+        # Note: writeStream is for streaming DF, but kafka_df is now batch DF (read from JDBC)
+        # So we should use show() or write to console?
+        # Batch DF doesn't support writeStream.
+        # We can just print count or show.
+        print(f"Read {kafka_df.count()} rows from ClickHouse")
+        kafka_df.show(5)
         
-        # Parse JSON data
-        print("Parsing JSON messages...")
-        parsed_df = kafka_df.select(
-            from_json(col("value").cast("string"), schema).alias("data")
-        ).select("data.*")
-        
-        # Convert event_time to timestamp
-        processed_df = parsed_df.withColumn(
-            "event_time", 
-            to_timestamp(col("event_time"), "yyyy-MM-dd HH:mm:ss")
-        )
+        # Data is already structured from ClickHouse, just need to cast if necessary
+        # Schema is: event_time, store_id, product_id, category, transaction_type, quantity, unit_price
+        processed_df = kafka_df
         
         # Data enrichment: Add derived metrics and time dimensions
         print("Enriching data with derived metrics...")
@@ -87,22 +90,15 @@ def main():
         
         # Write to MinIO as Parquet with partitioning by date
         print("Writing to MinIO (s3a://retail-lake/) with date partitioning...")
-        query = validated_df.writeStream \
-            .format("parquet") \
+        validated_df.write \
+            .mode("overwrite") \
             .partitionBy("year", "month", "day") \
-            .option("path", "s3a://retail-lake/") \
-            .option("checkpointLocation", "/tmp/checkpoint/retail-lake") \
-            .outputMode("append") \
-            .trigger(availableNow=True) \
-            .start()
+            .parquet("s3a://retail-lake/")
         
-        print("Batch processor started with availableNow=True...")
-        print("Writing partitioned data to s3a://retail-lake/")
+        print("Batch processor finished.")
+        print("Written partitioned data to s3a://retail-lake/")
         print("Partitioning by: year, month, day")
         print("Enrichments: revenue, time dimensions, is_weekend flag")
-        
-        # Wait for completion
-        query.awaitTermination()
         
     except Exception as e:
         print(f"Error in batch processor: {e}")

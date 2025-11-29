@@ -24,19 +24,14 @@ dag = DAG(
 )
 
 # Spark Submit Task: Ingestion
+# ClickHouse Export Task: Ingestion (Bypass Spark)
 batch_process_task = BashOperator(
     task_id='process_retail_events',
     bash_command="""
-    docker exec spark-master /opt/spark/bin/spark-submit \
-        --master spark://spark-master:7077 \
-        --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.4.1,org.apache.hadoop:hadoop-aws:3.3.4,com.amazonaws:aws-java-sdk-bundle:1.12.262 \
-        --conf spark.hadoop.fs.s3a.endpoint=http://minio:9000 \
-        --conf spark.hadoop.fs.s3a.access.key=minioadmin \
-        --conf spark.hadoop.fs.s3a.secret.key=minioadmin \
-        --conf spark.hadoop.fs.s3a.path.style.access=true \
-        --conf spark.hadoop.fs.s3a.impl=org.apache.hadoop.fs.s3a.S3AFileSystem \
-        --conf spark.hadoop.fs.s3a.connection.ssl.enabled=false \
-        /app/batch_processor.py
+    YEAR=$(date +%Y)
+    MONTH=$(date +%m)
+    DAY=$(date +%d)
+    docker exec clickhouse clickhouse-client --query "INSERT INTO FUNCTION s3('http://minio:9000/retail-lake/year=$YEAR/month=$MONTH/day=$DAY/data.parquet', 'minioadmin', 'minioadmin', 'Parquet') SELECT event_time, store_id, product_id, category, transaction_type, quantity, unit_price FROM retail.retail_events_realtime SETTINGS s3_truncate_on_insert=1, output_format_parquet_compression_method='gzip'"
     """,
     dag=dag,
 )
